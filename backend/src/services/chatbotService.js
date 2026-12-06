@@ -2,7 +2,6 @@ const {
   INSTRUKSI_SISTEM,
   ATURAN_BATASAN,
   CONTOH_JAWABAN,
-  TEMPERATURE,
   MAKS_TOKEN_JAWABAN,
 } = require("./chatbotPrompt");
 
@@ -28,6 +27,34 @@ function susunPermintaan(pertanyaan, konteks, riwayat) {
   return { instruksi, isi };
 }
 
+function formatDetailGalat(data) {
+  const error = data?.error;
+  const status =
+    typeof error?.status === "string" && /^[A-Z0-9_]{1,80}$/.test(error.status)
+      ? error.status
+      : "";
+  const reason = Array.isArray(error?.details)
+    ? error.details
+        .map((item) => item?.reason)
+        .find((item) => typeof item === "string" && /^[A-Z0-9_]{1,80}$/.test(item))
+    : "";
+  const message = typeof error?.message === "string" ? error.message.toLowerCase() : "";
+  let kategori = "";
+  if (/(api key|apikey).*(invalid|not valid|expired)/.test(message)) {
+    kategori = "API_KEY_INVALID";
+  } else if (/(model).*(not found|not supported|does not exist|unavailable)/.test(message)) {
+    kategori = "MODEL_UNAVAILABLE";
+  } else if (/quota|rate limit|resource_exhausted/.test(message)) {
+    kategori = "QUOTA_OR_RATE_LIMIT";
+  } else if (/permission|unauthorized|forbidden/.test(message)) {
+    kategori = "API_PERMISSION_DENIED";
+  } else if (/invalid argument|invalid request|bad request/.test(message)) {
+    kategori = "INVALID_REQUEST";
+  }
+
+  return [status, reason, kategori].filter(Boolean).join("; ");
+}
+
 async function kirimKeNLP(pertanyaan, konteks = "", riwayat = []) {
   const kunci = process.env.GEMINI_API_KEY;
   if (!kunci) {
@@ -46,13 +73,22 @@ async function kirimKeNLP(pertanyaan, konteks = "", riwayat = []) {
       body: JSON.stringify({
         system_instruction: { parts: [{ text: instruksi }] },
         contents: isi,
-        generationConfig: { maxOutputTokens: MAKS_TOKEN_JAWABAN, temperature: TEMPERATURE },
+        generationConfig: { maxOutputTokens: MAKS_TOKEN_JAWABAN },
       }),
       signal: AbortSignal.timeout(BATAS_WAKTU_MS),
     });
 
     if (!res.ok) {
-      console.error(`[chatbotService] NLP membalas status ${res.status}`);
+      let data;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      const detail = formatDetailGalat(data);
+      console.error(
+        `[chatbotService] NLP membalas status ${res.status}${detail ? ` (${detail})` : ""}`,
+      );
       return { jawaban: getFallbackResponse(), sumber: "fallback" };
     }
 
